@@ -11,6 +11,11 @@ import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 public class DistributedMaster {
@@ -24,7 +29,9 @@ public class DistributedMaster {
         private Socket socket;
         private PrintWriter output;
         private BufferedReader input;
+
         private int tasksAssigned;
+        private boolean available = true;
 
         WorkerConnection(String workerId, int port) {
             this.workerId = workerId;
@@ -126,6 +133,8 @@ public class DistributedMaster {
                         new InputStreamReader(
                                 worker.socket.getInputStream()));
 
+                worker.available = true;
+
                 return;
 
             } catch (IOException e) {
@@ -164,93 +173,180 @@ public class DistributedMaster {
                     "No workers are available.");
         }
 
-        List<List<Integer>> assignedIndexes = new ArrayList<>();
-
-        for (int i = 0; i < workers.size(); i++) {
-            assignedIndexes.add(new ArrayList<>());
-        }
-
         String[] orderedResults = new String[tasks.size()];
 
         long startTime = System.nanoTime();
 
+        ExecutorService executor =
+                Executors.newFixedThreadPool(workers.size());
+
         try {
+
+            List<Callable<String>> jobs = new ArrayList<>();
 
             for (int i = 0; i < tasks.size(); i++) {
 
-                int workerIndex = i % workers.size();
+                final int taskIndex = i;
+                final ScanTask task = tasks.get(i);
 
-                WorkerConnection worker = workers.get(workerIndex);
-
-                if (!worker.process.isAlive()) {
-                    throw new IOException(
-                            worker.workerId + " is not running.");
-                }
-
-                if (worker.socket == null || worker.socket.isClosed()) {
-                    throw new IOException(
-                            worker.workerId + " connection is unavailable.");
-                }
-
-                ScanTask task = tasks.get(i);
-
-                String message =
-                        task.getTargetHost() + "|"
-                        + task.getPort() + "|"
-                        + task.getTimeoutMillis();
-
-                worker.output.println(message);
-
-                if (worker.output.checkError()) {
-                    throw new IOException(
-                            "Failed to send task to " + worker.workerId);
-                }
-
-                assignedIndexes.get(workerIndex).add(i);
-                worker.tasksAssigned++;
+                jobs.add(() -> executeWithFailover(task, taskIndex));
             }
 
-            System.out.println("\nAll tasks have been distributed.");
+            List<Future<String>> futures = executor.invokeAll(jobs);
 
-            for (int i = 0; i < workers.size(); i++) {
+            for (int i = 0; i < futures.size(); i++) {
 
-                WorkerConnection worker = workers.get(i);
-
-                for (int resultIndex : assignedIndexes.get(i)) {
-
-                    String response = worker.input.readLine();
-
-                    if (response == null) {
-                        throw new IOException(
-                                worker.workerId + " disconnected.");
-                    }
-
-                    if (response.startsWith("ERROR|")) {
-                        throw new IOException(
-                                worker.workerId + " reported: " + response);
-                    }
-
-                    orderedResults[resultIndex] = response;
-
-                    System.out.println(
-                            worker.workerId + " completed task "
-                            + (resultIndex + 1)
-                    );
-                }
+                orderedResults[i] = futures.get(i).get();
             }
 
             return new ArrayList<>(Arrays.asList(orderedResults));
 
-        } catch (IOException e) {
+        } catch (InterruptedException e) {
+
+            Thread.currentThread().interrupt();
+
+            throw new IllegalStateException(
+                    "Distributed scanning was interrupted.", e);
+
+        } catch (ExecutionException e) {
 
             throw new IllegalStateException(
                     "Distributed task execution failed: "
-                    + e.getMessage(), e);
+                    + e.getCause().getMessage(), e.getCause());
 
         } finally {
 
+            executor.shutdownNow();
             executionTimeNanos = System.nanoTime() - startTime;
         }
+    }
+
+    private String executeWithFailover(ScanTask task, int taskIndex)
+            throws IOException {
+
+        IOException lastError = null;
+
+        int workerCount = workers.size();
+
+        for (int attempt = 0; attempt < workerCount; attempt++) {
+
+            int workerIndex = (taskIndex + attempt) % workerCount;
+
+            WorkerConnection worker = workers.get(workerIndex);
+
+            try {
+
+                String result = executeOnWorker(worker, task);
+
+                System.out.println(
+                        worker.workerId + " completed task "
+                        + (taskIndex + 1)
+                );
+
+                return result;
+
+            } catch (IOException e) {
+
+                lastError = e;
+
+                System.out.println(
+                        worker.workerId + " failed. Trying another worker."
+                );
+
+                markWorkerUnavailable(worker);
+            }
+        }
+
+        throw new IOException(
+                "Task " + (taskIndex + 1)
+                + " could not be completed by any worker.",
+                lastError
+        );
+    }
+
+
+private String executeOnWorker(
+        WorkerConnection worker,
+        ScanTask task) throws IOException {
+
+    synchronized (worker) {
+
+        if (!worker.available
+                || worker.process == null
+                || !worker.process.isAlive()
+                || worker.socket == null
+                || worker.socket.isClosed()) {
+
+            throw new IOException(
+                    worker.workerId + " is unavailable.");
+        }
+
+        String message =
+                task.getTargetHost() + "|"
+                + task.getPort() + "|"
+                + task.getTimeoutMillis();
+
+        worker.output.println(message);
+
+        if (worker.output.checkError()) {
+            throw new IOException(
+                    "Could not send task to " + worker.workerId);
+        }
+
+        String response = worker.input.readLine();
+
+        if (response == null || response.startsWith("ERROR|")) {
+            throw new IOException(
+                    "Invalid response from " + worker.workerId);
+        }
+
+        worker.tasksAssigned++;
+
+        return response;
+    }
+}
+
+
+    private void markWorkerUnavailable(WorkerConnection worker) {
+
+        worker.available = false;
+
+        try {
+
+            if (worker.socket != null) {
+                worker.socket.close();
+            }
+
+        } catch (IOException e) {
+
+            System.out.println(
+                    "Error closing connection to " + worker.workerId
+            );
+        }
+
+        if (worker.process != null && worker.process.isAlive()) {
+            worker.process.destroyForcibly();
+        }
+    }
+
+    public void stopWorkerById(String workerId) {
+
+        for (WorkerConnection worker : workers) {
+
+            if (worker.workerId.equals(workerId)) {
+
+                stopWorker(worker);
+
+                System.out.println(
+                        workerId + " was stopped manually."
+                );
+
+                return;
+            }
+        }
+
+        throw new IllegalArgumentException(
+                "Worker not found: " + workerId);
     }
 
     public List<String> getWorkerWorkloads() {
@@ -261,7 +357,8 @@ public class DistributedMaster {
 
             workloads.add(
                     worker.workerId + ": "
-                    + worker.tasksAssigned + " tasks"
+                    + worker.tasksAssigned + " tasks, "
+                    + (worker.available ? "Available" : "Unavailable")
             );
         }
 
@@ -278,9 +375,13 @@ public class DistributedMaster {
 
     private void stopWorker(WorkerConnection worker) {
 
+        worker.available = false;
+
         try {
 
-            if (worker.output != null) {
+            if (worker.output != null && worker.socket != null
+                    && !worker.socket.isClosed()) {
+
                 worker.output.println("STOP");
             }
 
