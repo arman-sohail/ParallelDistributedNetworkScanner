@@ -8,3 +8,4 @@ output/*.json
 output/*.png
 screenshots/*.png
 .DS_Store
+cache=*
