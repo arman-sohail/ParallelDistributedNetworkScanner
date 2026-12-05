@@ -1,7 +1,6 @@
 
 package com.networkscanner.distributed;
 
-import com.networkscanner.model.ScanResult;
 import com.networkscanner.model.ScanTask;
 
 import java.io.BufferedReader;
@@ -10,7 +9,9 @@ import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.net.Socket;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 public class DistributedMaster {
 
@@ -18,10 +19,12 @@ public class DistributedMaster {
 
         private final String workerId;
         private final int port;
+
         private Process process;
         private Socket socket;
         private PrintWriter output;
         private BufferedReader input;
+        private int tasksAssigned;
 
         WorkerConnection(String workerId, int port) {
             this.workerId = workerId;
@@ -38,6 +41,11 @@ public class DistributedMaster {
         if (workerCount < 1 || workerCount > 16) {
             throw new IllegalArgumentException(
                     "Worker count must be between 1 and 16.");
+        }
+
+        if (!workers.isEmpty()) {
+            throw new IllegalStateException(
+                    "Workers have already been started.");
         }
 
         for (int i = 0; i < workerCount; i++) {
@@ -59,7 +67,8 @@ public class DistributedMaster {
                         workerId
                 );
 
-                builder.redirectErrorStream(true);
+                builder.redirectOutput(ProcessBuilder.Redirect.INHERIT);
+                builder.redirectError(ProcessBuilder.Redirect.INHERIT);
 
                 worker.process = builder.start();
 
@@ -79,6 +88,7 @@ public class DistributedMaster {
                 );
 
                 stopWorker(worker);
+                workers.remove(worker);
             }
         }
 
@@ -95,12 +105,19 @@ public class DistributedMaster {
 
         for (int attempt = 0; attempt < 50; attempt++) {
 
+            if (!worker.process.isAlive()) {
+                throw new IOException(
+                        worker.workerId + " process stopped unexpectedly.");
+            }
+
             try {
 
                 worker.socket = new Socket(
                         "127.0.0.1",
                         worker.port
                 );
+
+                worker.socket.setSoTimeout(15000);
 
                 worker.output = new PrintWriter(
                         worker.socket.getOutputStream(), true);
@@ -118,6 +135,7 @@ public class DistributedMaster {
                 try {
                     Thread.sleep(100);
                 } catch (InterruptedException interruptedException) {
+
                     Thread.currentThread().interrupt();
 
                     throw new IOException(
@@ -146,7 +164,13 @@ public class DistributedMaster {
                     "No workers are available.");
         }
 
-        List<String> results = new ArrayList<>();
+        List<List<Integer>> assignedIndexes = new ArrayList<>();
+
+        for (int i = 0; i < workers.size(); i++) {
+            assignedIndexes.add(new ArrayList<>());
+        }
+
+        String[] orderedResults = new String[tasks.size()];
 
         long startTime = System.nanoTime();
 
@@ -154,8 +178,19 @@ public class DistributedMaster {
 
             for (int i = 0; i < tasks.size(); i++) {
 
-                WorkerConnection worker =
-                        workers.get(i % workers.size());
+                int workerIndex = i % workers.size();
+
+                WorkerConnection worker = workers.get(workerIndex);
+
+                if (!worker.process.isAlive()) {
+                    throw new IOException(
+                            worker.workerId + " is not running.");
+                }
+
+                if (worker.socket == null || worker.socket.isClosed()) {
+                    throw new IOException(
+                            worker.workerId + " connection is unavailable.");
+                }
 
                 ScanTask task = tasks.get(i);
 
@@ -166,31 +201,71 @@ public class DistributedMaster {
 
                 worker.output.println(message);
 
-                String response = worker.input.readLine();
-
-                if (response == null) {
+                if (worker.output.checkError()) {
                     throw new IOException(
-                            worker.workerId + " disconnected.");
+                            "Failed to send task to " + worker.workerId);
                 }
 
-                results.add(response);
-
-                System.out.println(
-                        worker.workerId + " returned: " + response
-                );
+                assignedIndexes.get(workerIndex).add(i);
+                worker.tasksAssigned++;
             }
+
+            System.out.println("\nAll tasks have been distributed.");
+
+            for (int i = 0; i < workers.size(); i++) {
+
+                WorkerConnection worker = workers.get(i);
+
+                for (int resultIndex : assignedIndexes.get(i)) {
+
+                    String response = worker.input.readLine();
+
+                    if (response == null) {
+                        throw new IOException(
+                                worker.workerId + " disconnected.");
+                    }
+
+                    if (response.startsWith("ERROR|")) {
+                        throw new IOException(
+                                worker.workerId + " reported: " + response);
+                    }
+
+                    orderedResults[resultIndex] = response;
+
+                    System.out.println(
+                            worker.workerId + " completed task "
+                            + (resultIndex + 1)
+                    );
+                }
+            }
+
+            return new ArrayList<>(Arrays.asList(orderedResults));
 
         } catch (IOException e) {
 
             throw new IllegalStateException(
-                    "Distributed task execution failed.", e);
+                    "Distributed task execution failed: "
+                    + e.getMessage(), e);
 
         } finally {
 
             executionTimeNanos = System.nanoTime() - startTime;
         }
+    }
 
-        return results;
+    public List<String> getWorkerWorkloads() {
+
+        List<String> workloads = new ArrayList<>();
+
+        for (WorkerConnection worker : workers) {
+
+            workloads.add(
+                    worker.workerId + ": "
+                    + worker.tasksAssigned + " tasks"
+            );
+        }
+
+        return workloads;
     }
 
     public long getExecutionTimeNanos() {
@@ -221,14 +296,23 @@ public class DistributedMaster {
         }
 
         if (worker.process != null && worker.process.isAlive()) {
-            worker.process.destroy();
 
             try {
-                if (!worker.process.waitFor(2,
-                        java.util.concurrent.TimeUnit.SECONDS)) {
-                    worker.process.destroyForcibly();
+
+                if (!worker.process.waitFor(
+                        2, TimeUnit.SECONDS)) {
+
+                    worker.process.destroy();
+
+                    if (!worker.process.waitFor(
+                            2, TimeUnit.SECONDS)) {
+
+                        worker.process.destroyForcibly();
+                    }
                 }
+
             } catch (InterruptedException e) {
+
                 Thread.currentThread().interrupt();
                 worker.process.destroyForcibly();
             }
