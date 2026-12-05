@@ -5,16 +5,20 @@ public class ScanResult {
 
     private String targetHost;
     private int port;
-    private boolean open;
+    private ScanStatus status;
     private long durationNanos;
     private String serviceName;
 
-    public ScanResult(String targetHost, int port, boolean open,
-                      long durationNanos, String serviceName) {
+    public ScanResult(
+            String targetHost,
+            int port,
+            ScanStatus status,
+            long durationNanos,
+            String serviceName) {
 
         this.targetHost = targetHost;
         this.port = port;
-        this.open = open;
+        this.status = status;
         this.durationNanos = durationNanos;
         this.serviceName = serviceName;
     }
@@ -27,34 +31,33 @@ public class ScanResult {
         return port;
     }
 
-    public boolean isOpen() {
-        return open;
+    public ScanStatus getStatus() {
+        return status;
     }
 
     public long getDurationNanos() {
         return durationNanos;
     }
 
-    public String getServiceName() {
-        return serviceName;
-    }
-
     public double getDurationMillis() {
         return durationNanos / 1_000_000.0;
     }
 
-    public String getStatus() {
-        return open ? "OPEN" : "CLOSED";
+    public String getServiceName() {
+        return serviceName;
+    }
+
+    public boolean isOpen() {
+        return status == ScanStatus.OPEN;
     }
 
     @Override
     public String toString() {
-        return "ScanResult{" +
-                "targetHost='" + targetHost + '\'' +
-                ", port=" + port +
-                ", status='" + getStatus() + '\'' +
-                ", durationMillis=" + getDurationMillis() +
-                ", serviceName='" + serviceName + '\'' +
-                '}';
+
+        return "Host: " + targetHost +
+                ", Port: " + port +
+                ", Status: " + status +
+                ", Service: " + serviceName +
+                ", Duration: " + getDurationMillis() + " ms";
     }
 }
