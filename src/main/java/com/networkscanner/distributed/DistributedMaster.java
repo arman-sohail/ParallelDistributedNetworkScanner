@@ -8,6 +8,8 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.net.Socket;
+import java.net.URISyntaxException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -43,6 +45,24 @@ public class DistributedMaster {
 
     private long executionTimeNanos;
 
+    private String getWorkerClassPath() {
+
+        try {
+            return Path.of(
+                    WorkerServer.class
+                            .getProtectionDomain()
+                            .getCodeSource()
+                            .getLocation()
+                            .toURI()
+            ).toString();
+
+        } catch (URISyntaxException e) {
+            throw new IllegalStateException(
+                    "Could not determine worker classpath.", e
+            );
+        }
+    }
+
     public void startWorkers(int workerCount) {
 
         if (workerCount < 1 || workerCount > 16) {
@@ -68,7 +88,7 @@ public class DistributedMaster {
                 ProcessBuilder builder = new ProcessBuilder(
                         "java",
                         "-cp",
-                        System.getProperty("java.class.path"),
+                        getWorkerClassPath(),
                         WorkerServer.class.getName(),
                         String.valueOf(port),
                         workerId
@@ -87,7 +107,7 @@ public class DistributedMaster {
                         workerId + " connected successfully."
                 );
 
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
 
                 System.out.println(
                         "Could not start " + workerId + ": "
@@ -195,7 +215,6 @@ public class DistributedMaster {
             List<Future<String>> futures = executor.invokeAll(jobs);
 
             for (int i = 0; i < futures.size(); i++) {
-
                 orderedResults[i] = futures.get(i).get();
             }
 
@@ -264,48 +283,46 @@ public class DistributedMaster {
         );
     }
 
+    private String executeOnWorker(
+            WorkerConnection worker,
+            ScanTask task) throws IOException {
 
-private String executeOnWorker(
-        WorkerConnection worker,
-        ScanTask task) throws IOException {
+        synchronized (worker) {
 
-    synchronized (worker) {
+            if (!worker.available
+                    || worker.process == null
+                    || !worker.process.isAlive()
+                    || worker.socket == null
+                    || worker.socket.isClosed()) {
 
-        if (!worker.available
-                || worker.process == null
-                || !worker.process.isAlive()
-                || worker.socket == null
-                || worker.socket.isClosed()) {
+                throw new IOException(
+                        worker.workerId + " is unavailable.");
+            }
 
-            throw new IOException(
-                    worker.workerId + " is unavailable.");
+            String message =
+                    task.getTargetHost() + "|"
+                    + task.getPort() + "|"
+                    + task.getTimeoutMillis();
+
+            worker.output.println(message);
+
+            if (worker.output.checkError()) {
+                throw new IOException(
+                        "Could not send task to " + worker.workerId);
+            }
+
+            String response = worker.input.readLine();
+
+            if (response == null || response.startsWith("ERROR|")) {
+                throw new IOException(
+                        "Invalid response from " + worker.workerId);
+            }
+
+            worker.tasksAssigned++;
+
+            return response;
         }
-
-        String message =
-                task.getTargetHost() + "|"
-                + task.getPort() + "|"
-                + task.getTimeoutMillis();
-
-        worker.output.println(message);
-
-        if (worker.output.checkError()) {
-            throw new IOException(
-                    "Could not send task to " + worker.workerId);
-        }
-
-        String response = worker.input.readLine();
-
-        if (response == null || response.startsWith("ERROR|")) {
-            throw new IOException(
-                    "Invalid response from " + worker.workerId);
-        }
-
-        worker.tasksAssigned++;
-
-        return response;
     }
-}
-
 
     private void markWorkerUnavailable(WorkerConnection worker) {
 
@@ -400,14 +417,11 @@ private String executeOnWorker(
 
             try {
 
-                if (!worker.process.waitFor(
-                        2, TimeUnit.SECONDS)) {
+                if (!worker.process.waitFor(2, TimeUnit.SECONDS)) {
 
                     worker.process.destroy();
 
-                    if (!worker.process.waitFor(
-                            2, TimeUnit.SECONDS)) {
-
+                    if (!worker.process.waitFor(2, TimeUnit.SECONDS)) {
                         worker.process.destroyForcibly();
                     }
                 }

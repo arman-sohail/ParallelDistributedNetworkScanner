@@ -16,3 +16,6 @@ desktop.ini
 
 # Generated performance chart images
 /output/*.png
+
+/output/*.csv
+/output/*.json

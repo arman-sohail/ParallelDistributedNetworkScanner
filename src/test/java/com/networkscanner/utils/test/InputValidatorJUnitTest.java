@@ -1,6 +1,7 @@
 
-package com.networkscanner.utils;
+package com.networkscanner.utils.test;
 
+import com.networkscanner.utils.InputValidator;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -60,4 +61,3 @@ class InputValidatorJUnitTest {
         assertFalse(InputValidator.isValidThreadCount(-1));
     }
 }
-
