@@ -1,22 +1,30 @@
-\# Parallel \& Distributed Network Scanner
 
+# Parallel and Distributed Network Scanner
 
+A Java-based network scanning application that implements sequential, parallel, and distributed TCP scanning.
 
-A Java-based network scanner with sequential, parallel, and distributed scanning modes.
+## Project Information
 
+- Language: Java
+- Java Version: 21
+- Build Tool: Maven
+- IDE: Visual Studio Code
 
+## Main Features
 
-\## Status
+1. Network Discovery
+2. Sequential Port Scanning
+3. Parallel Port Scanning
+4. Distributed Port Scanning
+5. Performance Comparison
+6. Scan Result Management
+7. CSV Report Export
+8. Performance Graphs
 
-\- Day 1: Core scanner (in progress)
+## Project Status
 
+Initial project setup and application menu development.
 
+## Security
 
-\## Build
-
-javac -d out src/model/\*.java src/utils/\*.java src/scanner/\*.java
-
-java -cp out scanner.Main
-
-
-
+This application is intended for authorized network testing and educational purposes only.
