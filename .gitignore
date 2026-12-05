@@ -13,3 +13,6 @@ desktop.ini
 *.tmp
 
 !output/.gitkeep
+
+# Generated performance chart images
+/output/*.png
