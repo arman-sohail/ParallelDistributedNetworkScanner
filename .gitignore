@@ -1,0 +1,10 @@
+out/
+*.class
+.idea/
+.vscode/
+*.iml
+output/*.csv
+output/*.json
+output/*.png
+screenshots/*.png
+.DS_Store
