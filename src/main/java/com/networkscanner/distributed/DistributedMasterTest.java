@@ -16,19 +16,18 @@ public class DistributedMasterTest {
 
         DistributedMaster master = new DistributedMaster();
 
+        List<ServerSocket> openServers = new ArrayList<>();
+
         try {
 
             List<ScanTask> tasks = new ArrayList<>();
-
-            List<ServerSocket> openServers = new ArrayList<>();
 
             List<Integer> closedPorts = new ArrayList<>();
 
             try {
 
                 for (int i = 0; i < 2; i++) {
-                    ServerSocket server = new ServerSocket(0);
-                    openServers.add(server);
+                    openServers.add(new ServerSocket(0));
                 }
 
                 for (int i = 0; i < 2; i++) {
@@ -100,8 +99,16 @@ public class DistributedMasterTest {
                 System.out.println("\nTotal Tasks: " + results.size());
                 System.out.println("Workers: " + workerCount);
 
+                System.out.println("\nWorker Workloads:");
+
+                List<String> workloads = master.getWorkerWorkloads();
+
+                for (String workload : workloads) {
+                    System.out.println(workload);
+                }
+
                 System.out.println(
-                        "Distributed Execution Time: "
+                        "\nDistributed Execution Time: "
                         + master.getExecutionTimeMillis()
                         + " ms"
                 );
@@ -109,9 +116,16 @@ public class DistributedMasterTest {
                 System.out.println("Open Ports: " + openCount);
                 System.out.println("Closed Ports: " + closedCount);
 
+                boolean balancedWorkload =
+                        workloads.size() == workerCount
+                        && workloads.stream().allMatch(
+                                workload -> workload.endsWith("2 tasks")
+                        );
+
                 if (results.size() == 4
                         && openCount == 2
-                        && closedCount == 2) {
+                        && closedCount == 2
+                        && balancedWorkload) {
 
                     System.out.println(
                             "\nDistributed scanner test passed."
@@ -127,16 +141,6 @@ public class DistributedMasterTest {
             } finally {
 
                 master.shutdownWorkers();
-
-                for (ServerSocket server : openServers) {
-                    try {
-                        server.close();
-                    } catch (IOException e) {
-                        System.out.println(
-                                "Error closing test server."
-                        );
-                    }
-                }
             }
 
         } catch (Exception e) {
@@ -146,6 +150,17 @@ public class DistributedMasterTest {
             );
 
             e.printStackTrace();
+
+        } finally {
+
+            for (ServerSocket server : openServers) {
+
+                try {
+                    server.close();
+                } catch (IOException e) {
+                    System.out.println("Error closing test server.");
+                }
+            }
         }
 
         System.out.println("\n==============================================");
